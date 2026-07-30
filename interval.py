@@ -71,22 +71,27 @@ class IntervalSplitter:
 
     def _normalize_interval(self, interval_val):
         """
-        Нормализует интервал до целых значений (например, чтобы не было 21:59:59 вместо 22:00:00)
+        Нормализует интервал до целых значений (математическое округление)
         Args: interval_val: Значение интервала (строка или Timestamp)
         Returns: str: Нормализованная строка интервала
         """
         dt = self._parse_interval(interval_val)
-        # округляем до ближайшего кратного входному интервалу (вверх)
+        # математическое округление до ближайшего кратного входному интервалу
         minutes = dt.minute
         remainder_minutes = minutes % self.input_minutes
 
         if remainder_minutes == 0:
             dt = dt.replace(second=0, microsecond=0)
         else:
-            minutes_to_add = self.input_minutes - remainder_minutes
-            # добавляем минуты с помощью timedelta, чтобы корректно обрабатывать переход через час
-            dt = dt + timedelta(minutes=minutes_to_add)
-            dt = dt.replace(second=0, microsecond=0)
+            # если остаток меньше половины интервала - округляем вниз, иначе вверх
+            if remainder_minutes < self.input_minutes / 2:
+                # округляем вниз
+                dt = dt.replace(minute=minutes - remainder_minutes, second=0, microsecond=0)
+            else:
+                # округляем вверх
+                minutes_to_add = self.input_minutes - remainder_minutes
+                dt = dt + timedelta(minutes=minutes_to_add)
+                dt = dt.replace(second=0, microsecond=0)
         return dt.strftime('%d.%m.%Y %H:%M:%S')
 
     def _deduplicate_dataframe(self, df):
@@ -132,7 +137,7 @@ class IntervalSplitter:
         # парсим начальное время
         start_time = self._parse_interval(interval_val)
 
-        # Округляем время до ближайшего кратного входному интервалу (вверх)
+        # математическое округление до ближайшего кратного входному интервалу
         minutes = start_time.minute
         remainder_minutes = minutes % self.input_minutes
 
@@ -140,10 +145,15 @@ class IntervalSplitter:
             # если уже кратно, оставляем как есть
             start_time = start_time.replace(second=0, microsecond=0)
         else:
-            # округляем вверх до следующего кратного с помощью timedelta
-            minutes_to_add = self.input_minutes - remainder_minutes
-            start_time = start_time + timedelta(minutes=minutes_to_add)
-            start_time = start_time.replace(second=0, microsecond=0)
+            # если остаток меньше половины интервала - округляем вниз, иначе вверх
+            if remainder_minutes < self.input_minutes / 2:
+                # округляем вниз
+                start_time = start_time.replace(minute=minutes - remainder_minutes, second=0, microsecond=0)
+            else:
+                # округляем вверх
+                minutes_to_add = self.input_minutes - remainder_minutes
+                start_time = start_time + timedelta(minutes=minutes_to_add)
+                start_time = start_time.replace(second=0, microsecond=0)
 
         # целочисленное деление и остаток
         base = calls // self.ratio
@@ -162,6 +172,8 @@ class IntervalSplitter:
 
             # если обращений нет, то AHT = 0
             aht_split = aht if calls_split > 0 else 0
+            # округляем AHT до целого по математическим правилам
+            aht_split = round(aht_split)
 
             # формируем столбцы выходного файла
             results.append({
