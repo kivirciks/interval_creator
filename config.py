@@ -13,8 +13,8 @@ COLORS = {
     "primary": "#0066CC",  # синий
     "success": "#00A65A",  # зеленый
     "warning": "#F39C12",  # оранжевый
-    "danger": "#DD4B39",  # красный
-    "info": "#00C0EF"  # голубой
+    "danger": "#DD4B39",   # красный
+    "info": "#00C0EF"      # голубой
 }
 
 # тексты для интерфейса
@@ -154,18 +154,30 @@ EXPORT_SETTINGS = {
     "encoding": "utf-8"
 }
 
+# ==================== НАСТРОЙКИ ГРУППИРОВКИ СЫРЫХ ДАННЫХ ====================
+
+# доступные интервалы группировки для сырых данных
+AVAILABLE_GROUP_INTERVALS = ["5 минут", "10 минут", "15 минут"]
+
+# требуемые колонки в сырых данных
+RAW_REQUIRED_COLUMNS = ['Интервал', 'Обращения', 'AHT']
+
+# UI-тексты для режима группировки
+GROUP_UI_TEXTS = {
+    "mode_group": "Группировка сырых данных",
+    "group_interval_label": "Интервал группировки",
+    "run_group_button": "🚀 Запустить группировку",
+    "upload_help_group": (
+        "Файл должен содержать столбцы: 'Интервал', 'Обращения', 'AHT'. "
+        "В колонке 'Интервал' — точная дата и время обращения."
+    )
+}
 
 # ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
 
 def get_valid_outputs(input_interval):
     """
     Возвращает допустимые выходные интервалы для заданного входного
-
-    Args:
-        input_interval (str): Входной интервал
-
-    Returns:
-        list: Список допустимых выходных интервалов
     """
     return VALID_COMBINATIONS.get(input_interval, [])
 
@@ -173,13 +185,6 @@ def get_valid_outputs(input_interval):
 def is_valid_combination(input_interval, output_interval):
     """
     Проверяет, допустима ли комбинация входного и выходного интервалов
-
-    Args:
-        input_interval (str): Входной интервал
-        output_interval (str): Выходной интервал
-
-    Returns:
-        bool: True если комбинация допустима
     """
     return output_interval in get_valid_outputs(input_interval)
 
@@ -187,31 +192,15 @@ def is_valid_combination(input_interval, output_interval):
 def validate_combination(input_interval, output_interval, raise_error=True):
     """
     Проверяет комбинацию интервалов на допустимость и кратность
-
-    Args:
-        input_interval (str): Входной интервал
-        output_interval (str): Выходной интервал
-        raise_error (bool): Если True, выбрасывает исключение при ошибке
-
-    Returns:
-        tuple: (is_valid, error_message, valid_outputs)
-            - is_valid (bool): True если комбинация допустима
-            - error_message (str): Сообщение об ошибке или None
-            - valid_outputs (list): Список допустимых выходных интервалов
-
-    Raises:
-        ValueError: Если raise_error=True и комбинация недопустима
     """
     valid_outputs = get_valid_outputs(input_interval)
 
-    # Проверка: существует ли входной интервал
     if input_interval not in VALID_COMBINATIONS:
         error_msg = f"Недопустимый входной интервал: {input_interval}. Доступны: {', '.join(VALID_COMBINATIONS.keys())}"
         if raise_error:
             raise ValueError(error_msg)
         return False, error_msg, valid_outputs
 
-    # Проверка: допустима ли комбинация
     if output_interval not in valid_outputs:
         error_msg = (
             f"Недопустимая комбинация: {input_interval} → {output_interval}. "
@@ -221,7 +210,6 @@ def validate_combination(input_interval, output_interval, raise_error=True):
             raise ValueError(error_msg)
         return False, error_msg, valid_outputs
 
-    # Проверка кратности
     input_minutes = INTERVAL_TO_MINUTES[input_interval]
     output_minutes = INTERVAL_TO_MINUTES[output_interval]
 
@@ -234,90 +222,39 @@ def validate_combination(input_interval, output_interval, raise_error=True):
             raise ValueError(error_msg)
         return False, error_msg, valid_outputs
 
-    # Все проверки пройдены
     return True, None, valid_outputs
 
 
 def get_interval_minutes(interval_str):
-    """
-    Возвращает количество минут для интервала
-
-    Args:
-        interval_str (str): Название интервала
-
-    Returns:
-        int: Количество минут
-    """
+    """Возвращает количество минут для интервала"""
     return INTERVAL_TO_MINUTES.get(interval_str, 0)
 
 
 def get_minutes_interval(minutes):
-    """
-    Возвращает название интервала по количеству минут
-
-    Args:
-        minutes (int): Количество минут
-
-    Returns:
-        str: Название интервала
-    """
+    """Возвращает название интервала по количеству минут"""
     return MINUTES_TO_INTERVAL.get(minutes, "")
 
 
 def validate_file_extension(filename):
-    """
-    Проверяет расширение файла
-
-    Args:
-        filename (str): Имя файла
-
-    Returns:
-        bool: True если расширение допустимо
-    """
+    """Проверяет расширение файла"""
     import os
     ext = os.path.splitext(filename)[1].lower()
     return ext in ALLOWED_EXTENSIONS
 
 
 def validate_file_size(file_size_bytes):
-    """
-    Проверяет размер файла
-
-    Args:
-        file_size_bytes (int): Размер файла в байтах
-
-    Returns:
-        bool: True если размер допустим
-    """
+    """Проверяет размер файла"""
     max_size_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
     return file_size_bytes <= max_size_bytes
 
 
 def format_error_message(key, **kwargs):
-    """
-    Форматирует сообщение об ошибке
-
-    Args:
-        key (str): Ключ сообщения из ERROR_MESSAGES
-        **kwargs: Параметры для форматирования
-
-    Returns:
-        str: Отформатированное сообщение
-    """
+    """Форматирует сообщение об ошибке"""
     template = ERROR_MESSAGES.get(key, "")
     return template.format(**kwargs) if template else ""
 
 
 def format_success_message(key, **kwargs):
-    """
-    Форматирует сообщение об успехе
-
-    Args:
-        key (str): Ключ сообщения из SUCCESS_MESSAGES
-        **kwargs: Параметры для форматирования
-
-    Returns:
-        str: Отформатированное сообщение
-    """
+    """Форматирует сообщение об успехе"""
     template = SUCCESS_MESSAGES.get(key, "")
     return template.format(**kwargs) if template else ""

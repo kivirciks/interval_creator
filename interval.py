@@ -1,4 +1,4 @@
-# interval.py - содержит логику дробления интервалов на N-минутки
+# interval.py - содержит логику дробления интервалов и группировки сырых данных
 
 from datetime import datetime, timedelta
 import pandas as pd
@@ -6,6 +6,8 @@ from config import (
     INTERVAL_TO_MINUTES,
     REQUIRED_INPUT_COLUMNS,
     EMPTY_VALUES,
+    RAW_REQUIRED_COLUMNS,
+    OUTPUT_COLUMNS,
     validate_combination
 )
 
@@ -37,24 +39,19 @@ class IntervalSplitter:
     def _parse_interval(self, interval_str):
         """
         Парсит строку интервала в формате 'ДД.ММ.ГГГГ ЧЧ:ММ:СС' или 'ДД.ММ.ГГГГ Ч:ММ'
-        Args: interval_str (str or pd.Timestamp): Строка интервала или Timestamp
-        Returns: datetime: Объект datetime
         """
-        # проверяем формат даты
         if isinstance(interval_str, (pd.Timestamp, datetime)):
             return interval_str
 
-        # преобразуем в строку
         interval_str = str(interval_str).strip()
 
-        # пробуем разные форматы
         formats = [
-            '%d.%m.%Y %H:%M:%S',  # 01.01.2026 00:00:00
-            '%d.%m.%Y %H:%M',  # 01.01.2026 00:00
-            '%d.%m.%Y %-H:%M',  # 01.01.2026 0:00 (Windows)
-            '%d.%m.%Y %-H:%M:%S',  # 01.01.2026 0:00:00 (Windows)
-            '%d.%m.%Y %#H:%M',  # 01.01.2026 0:00 (Linux)
-            '%d.%m.%Y %#H:%M:%S',  # 01.01.2026 0:00:00 (Linux)
+            '%d.%m.%Y %H:%M:%S',
+            '%d.%m.%Y %H:%M',
+            '%d.%m.%Y %-H:%M',
+            '%d.%m.%Y %-H:%M:%S',
+            '%d.%m.%Y %#H:%M',
+            '%d.%m.%Y %#H:%M:%S',
         ]
 
         for fmt in formats:
@@ -63,7 +60,6 @@ class IntervalSplitter:
             except ValueError:
                 continue
 
-        # если ни один формат не подошел
         raise ValueError(
             f"Неверный формат интервала: {interval_str}. "
             f"Ожидается: ДД.ММ.ГГГГ ЧЧ:ММ:СС или ДД.ММ.ГГГГ Ч:ММ"
@@ -72,23 +68,17 @@ class IntervalSplitter:
     def _normalize_interval(self, interval_val):
         """
         Нормализует интервал до целых значений (математическое округление)
-        Args: interval_val: Значение интервала (строка или Timestamp)
-        Returns: str: Нормализованная строка интервала
         """
         dt = self._parse_interval(interval_val)
-        # математическое округление до ближайшего кратного входному интервалу
         minutes = dt.minute
         remainder_minutes = minutes % self.input_minutes
 
         if remainder_minutes == 0:
             dt = dt.replace(second=0, microsecond=0)
         else:
-            # если остаток меньше половины интервала - округляем вниз, иначе вверх
             if remainder_minutes < self.input_minutes / 2:
-                # округляем вниз
                 dt = dt.replace(minute=minutes - remainder_minutes, second=0, microsecond=0)
             else:
-                # округляем вверх
                 minutes_to_add = self.input_minutes - remainder_minutes
                 dt = dt + timedelta(minutes=minutes_to_add)
                 dt = dt.replace(second=0, microsecond=0)
@@ -97,85 +87,55 @@ class IntervalSplitter:
     def _deduplicate_dataframe(self, df):
         """
         Удаляет дублирующиеся интервалы, оставляя первый из них
-        Args: df (pd.DataFrame): DataFrame с колонкой 'Интервал'
-        Returns: pd.DataFrame: DataFrame без дубликатов
         """
-        # создаем копию DataFrame
         df_clean = df.copy()
-        # нормализуем интервалы для сравнения
         df_clean['_normalized_interval'] = df_clean['Интервал'].apply(self._normalize_interval)
 
-        # проверяем наличие дубликатов
         duplicates = df_clean['_normalized_interval'].duplicated()
         duplicate_count = duplicates.sum()
 
         if duplicate_count > 0:
-            # оставляем только первые вхождения (keep='first')
             df_clean = df_clean.drop_duplicates(subset=['_normalized_interval'], keep='first')
-            # удаляем временный столбец
             df_clean = df_clean.drop(columns=['_normalized_interval'])
-            # возвращаем очищенный DataFrame
             return df_clean
-
         else:
-            # если дубликатов нет, просто удаляем временный столбец
             df_clean = df_clean.drop(columns=['_normalized_interval'])
             return df_clean
 
     def _split_single_interval(self, interval_val, calls, aht):
         """
         Разбивает один интервал на N более мелких
-
-        Args:
-            interval_val: Значение интервала (строка или Timestamp)
-            calls (int): Количество обращений
-            aht (float): AHT
-
-        Returns:
-            list: Список словарей с разбитыми интервалами
         """
-        # парсим начальное время
         start_time = self._parse_interval(interval_val)
 
-        # математическое округление до ближайшего кратного входному интервалу
         minutes = start_time.minute
         remainder_minutes = minutes % self.input_minutes
 
         if remainder_minutes == 0:
-            # если уже кратно, оставляем как есть
             start_time = start_time.replace(second=0, microsecond=0)
         else:
-            # если остаток меньше половины интервала - округляем вниз, иначе вверх
             if remainder_minutes < self.input_minutes / 2:
-                # округляем вниз
                 start_time = start_time.replace(minute=minutes - remainder_minutes, second=0, microsecond=0)
             else:
-                # округляем вверх
                 minutes_to_add = self.input_minutes - remainder_minutes
                 start_time = start_time + timedelta(minutes=minutes_to_add)
                 start_time = start_time.replace(second=0, microsecond=0)
 
-        # целочисленное деление и остаток
         base = calls // self.ratio
         remainder = calls % self.ratio
         results = []
 
-        # создаем output_minutes-интервалы
         for i in range(self.ratio):
             current_start = start_time + timedelta(minutes=self.output_minutes * i)
 
-            # количество обращений: remainder добавляем к первому интервалу
             if i == 0:
                 calls_split = base + remainder
             else:
                 calls_split = base
 
-            # если обращений нет, то AHT = 0
             aht_split = aht if calls_split > 0 else 0
-            # округляем AHT до целого по математическим правилам
             aht_split = round(aht_split)
 
-            # формируем столбцы выходного файла
             results.append({
                 'Начало временного интервала': current_start.strftime('%d.%m.%Y %H:%M:%S'),
                 'Уникальные поступившие': EMPTY_VALUES['Уникальные поступившие'],
@@ -193,21 +153,15 @@ class IntervalSplitter:
     def split_dataframe(self, df):
         """
         Разбивает все интервалы в DataFrame
-        Args: df (pd.DataFrame): DataFrame с колонками 'Интервал', 'Обращения', 'AHT'
-        Returns: pd.DataFrame: DataFrame с разбитыми интервалами
         """
-        # проверяем наличие необходимых колонок (используем REQUIRED_INPUT_COLUMNS из config)
         missing_cols = [col for col in REQUIRED_INPUT_COLUMNS if col not in df.columns]
         if missing_cols:
             raise ValueError(f"В файле отсутствуют столбцы: {', '.join(missing_cols)}")
 
-        # удаляем дубликаты (оставляем первый)
         df_clean = self._deduplicate_dataframe(df)
 
-        # проверяем, были ли удалены дубликаты
         if len(df_clean) < len(df):
             duplicate_count = len(df) - len(df_clean)
-            # сохраняем информацию о дубликатах в атрибут для возможности логирования
             self._duplicates_removed = duplicate_count
         else:
             self._duplicates_removed = 0
@@ -219,26 +173,148 @@ class IntervalSplitter:
             calls = row['Обращения']
             aht = row['AHT']
 
-            # разбиваем интервал
             split_results = self._split_single_interval(interval_val, calls, aht)
             all_results.extend(split_results)
 
         return pd.DataFrame(all_results)
 
 
+# ==================== ГРУППИРОВКА СЫРЫХ ДАННЫХ ====================
+
+class RawDataGrouper:
+    """
+    Класс для группировки 'сырых' данных по временным окнам (5, 10, 15 минут).
+
+    Логика:
+        - 'Интервал'   -> округляется ВНИЗ до ближайшего кратного N-минутного окна
+        - 'Обращения'  -> суммируется в рамках окна
+        - 'AHT'        -> усредняется и округляется по математическим правилам
+
+    Выходной формат совпадает с форматом IntervalSplitter (те же 9 колонок).
+    """
+
+    def __init__(self, group_interval):
+        """
+        Args:
+            group_interval (str): Интервал группировки ("5 минут", "10 минут", "15 минут")
+        """
+        if group_interval not in INTERVAL_TO_MINUTES:
+            raise ValueError(f"Недопустимый интервал группировки: {group_interval}")
+
+        self.group_interval = group_interval
+        self.group_minutes = INTERVAL_TO_MINUTES[group_interval]
+
+    def _parse_time(self, value):
+        """
+        Парсит время из строки или Timestamp.
+        Поддерживает форматы: 'ДД.ММ.ГГГГ ЧЧ:ММ:СС', 'ДД.ММ.ГГГГ ЧЧ:ММ' и т.п.
+        """
+        if isinstance(value, (pd.Timestamp, datetime)):
+            return value
+
+        value = str(value).strip()
+        formats = [
+            '%d.%m.%Y %H:%M:%S',
+            '%d.%m.%Y %H:%M',
+            '%d.%m.%Y %-H:%M',
+            '%d.%m.%Y %-H:%M:%S',
+            '%d.%m.%Y %#H:%M',
+            '%d.%m.%Y %#H:%M:%S',
+        ]
+        for fmt in formats:
+            try:
+                return datetime.strptime(value, fmt)
+            except ValueError:
+                continue
+
+        raise ValueError(
+            f"Неверный формат интервала: {value}. "
+            f"Ожидается: ДД.ММ.ГГГГ ЧЧ:ММ:СС или ДД.ММ.ГГГГ ЧЧ:ММ"
+        )
+
+    def _floor_to_interval(self, dt):
+        """
+        Округляет время ВНИЗ до ближайшего кратного group_minutes.
+        Пример (N=5): 10:23 -> 10:20; 10:24 -> 10:20; 10:25 -> 10:25
+        """
+        total_minutes = dt.hour * 60 + dt.minute
+        floored = (total_minutes // self.group_minutes) * self.group_minutes
+        new_hour = floored // 60
+        new_minute = floored % 60
+        return dt.replace(hour=new_hour, minute=new_minute, second=0, microsecond=0)
+
+    def group_dataframe(self, df):
+        """
+        Группирует сырые данные по N-минутным окнам.
+
+        Args:
+            df (pd.DataFrame): Сырые данные с колонками 'Интервал', 'Обращения', 'AHT'
+
+        Returns:
+            pd.DataFrame: Сгруппированные данные в формате выходного файла
+                          (те же колонки, что и у IntervalSplitter)
+        """
+        missing_cols = [col for col in RAW_REQUIRED_COLUMNS if col not in df.columns]
+        if missing_cols:
+            raise ValueError(f"В файле отсутствуют столбцы: {', '.join(missing_cols)}")
+
+        df_work = df.copy()
+
+        # 1) Парсим время и вычисляем начало окна
+        df_work['_parsed'] = df_work['Интервал'].apply(self._parse_time)
+        df_work['_window_start'] = df_work['_parsed'].apply(self._floor_to_interval)
+
+        # 2) Приводим числовые колонки к числам (на случай строк)
+        df_work['Обращения'] = pd.to_numeric(df_work['Обращения'], errors='coerce').fillna(0)
+        df_work['AHT'] = pd.to_numeric(df_work['AHT'], errors='coerce').fillna(0)
+
+        # 3) Группируем: Обращения — сумма, AHT — среднее
+        grouped = (
+            df_work
+            .groupby('_window_start', as_index=False)
+            .agg({
+                'Обращения': 'sum',
+                'AHT': 'mean'
+            })
+        )
+
+        # 4) Округляем AHT по математическим правилам (round half up)
+        grouped['AHT'] = grouped['AHT'].apply(
+            lambda x: int(x + 0.5) if x >= 0 else -int(-x + 0.5)
+        )
+        grouped['Обращения'] = grouped['Обращения'].astype(int)
+
+        # 5) Сортируем по времени
+        grouped = grouped.sort_values('_window_start').reset_index(drop=True)
+
+        # 6) Формируем строки в формате выходного файла (те же 9 колонок)
+        results = []
+        for _, row in grouped.iterrows():
+            window_start = row['_window_start']
+            calls_split = row['Обращения']
+            aht_split = row['AHT']
+
+            results.append({
+                'Начало временного интервала': window_start.strftime('%d.%m.%Y %H:%M:%S'),
+                'Уникальные поступившие': EMPTY_VALUES['Уникальные поступившие'],
+                'Уникальные обработанные': EMPTY_VALUES['Уникальные обработанные'],
+                'Уникальные пропущенные': EMPTY_VALUES['Уникальные пропущенные'],
+                'Неуникальные поступившие': calls_split,
+                'Неуникальные обработанные': calls_split,
+                'Неуникальные потерянные': EMPTY_VALUES['Неуникальные потерянные'],
+                'Среднее время разговора': aht_split,
+                'Средняя длительность постобработки': EMPTY_VALUES['Средняя длительность постобработки']
+            })
+
+        # 7) Возвращаем DataFrame с колонками в правильном порядке
+        return pd.DataFrame(results, columns=OUTPUT_COLUMNS)
+
+
 # ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
 
 def format_output_filename(original_name, input_interval, output_interval):
     """
-    Форматирует имя выходного файла
-
-    Args:
-        original_name (str): Исходное имя файла
-        input_interval (str): Входной интервал
-        output_interval (str): Выходной интервал
-
-    Returns:
-        str: Имя выходного файла
+    Форматирует имя выходного файла для режима дробления
     """
     if '.' in original_name:
         name_part, ext_part = original_name.rsplit('.', 1)
